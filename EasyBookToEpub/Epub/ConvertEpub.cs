@@ -1,32 +1,26 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Text;
-using System.Xml;
-using System.IO.Compression;
-using System.Globalization;
 
-using Cheng.Algorithm.Trees;
-using Cheng.Algorithm.Collections;
 using Cheng.Algorithm.Compressions;
-using Cheng.DataStructure.Collections;
-using Cheng.DataStructure;
 using Cheng.Algorithm.Compressions.ZipPackagings;
-using Cheng.DataStructure.Uuids;
 using Cheng.Algorithm.Randoms;
-using Cheng.Texts;
+using Cheng.Algorithm.Trees;
+using Cheng.DataStructure;
+using Cheng.DataStructure.Collections;
+using Cheng.DataStructure.Uuids;
 
 namespace Cheng.EasyBooks.ToEpubs
 {
 
     /// <summary>
-    /// 将easybook转换为epub的简单方法
+    /// 将easybook转换为epub2.0的封装
     /// </summary>
-    /// <exception cref="Exception">任何方法有可能引发任何异常，请确保参数正确</exception>
+    /// <exception cref="Exception">任何方法都有可能引发任何异常，请确保参数正确</exception>
     public static class ConvertEpub
     {
-
-        #region 创建epub结构
 
         #region 常量
 
@@ -35,1181 +29,43 @@ namespace Cheng.EasyBooks.ToEpubs
         /// </summary>
         public const char pathSeparator = '/';
 
-        internal const string EbkToEpubRootPtah = "OEBPS";
+        private const string cpMimeType = "application/epub+zip";
 
-        internal const string EbkToEpubTextPtah = "OEBPS/text";
+        private const string cpContainerPath = "META-INF/container.xml";
 
-        internal const string EbkToEpubImagePtah = "OEBPS/image";
+        private const string cpOpfPath = "OEBPS/content.opf";
 
-        internal const string EpubChapterFileExtension = ".xhtml";
+        private const string cpNcxPath = "OEBPS/toc.ncx";
 
-        internal static string EpubSynopsisText => "synopsis";
+        private const string cpXhtmlExt = ".xhtml";
 
-        internal const string EpubXHtmlRootNamespace = "http://www.w3.org/1999/xhtml";
+        private const string cpOpfNamespace = "http://www.idpf.org/2007/opf";
+
+        private const string cpDcNamespace = "http://purl.org/dc/elements/1.1/";
+
+        private const string cpNcxNamespace = "http://www.daisy.org/z3986/2005/ncx/";
+
+        private const string cpXhtmlNamespace = "http://www.w3.org/1999/xhtml";
 
         #endregion
 
+        #region 功能
+
         /// <summary>
-        /// 从ebk创建epub结构到zip
+        /// 从ebk创建EPUB2.0结构并添加到zip打包器
         /// </summary>
-        /// <param name="ebk">easybook</param>
-        /// <param name="zip">zip打包器</param>
-        /// <param name="outputLog" >输出日志，null表示没有</param>
+        /// <param name="ebk">easybook书籍</param>
+        /// <param name="zip">用于承载epub2.0结构的zip打包器</param>
+        /// <param name="outputLog">输出日志，null表示不输出</param>
+        /// <exception cref="ArgumentNullException">参数是null</exception>
+        /// <exception cref="ObjectDisposedException">ebk已释放</exception>
         public static void CreateEpubByEbk(EasyBook ebk, ZipPackagingOperation zip, TextWriter outputLog)
         {
             if (ebk is null || zip is null) throw new ArgumentNullException();
-            if (!ebk.IsNotDispose) throw new ObjectDisposedException("ebk");
-            bool print = outputLog != null;
+            if (!ebk.IsNotDispose) throw new ObjectDisposedException(nameof(ebk));
 
-            if(print) outputLog.WriteLine("正在创建基础epub结构");
-            CreateEpubZip(zip);
-
-            if (print) outputLog.WriteLine("调换资源索引");
-            CreateEpubOPF(zip, ebk);
-
-            if (print) outputLog.WriteLine("创建目录节点顺序");
-            CreateTocEpub(zip, ebk);
-
-            int cpCount = 0, volCount = 0;
-
-            if (print) outputLog.WriteLine("准备拷贝写入书籍文件");
-            CreateEpubChapters(zip, ebk, cpCreate, volCreate);
-
-            void cpCreate(ChapterIndex cindex)
-            {
-                if (print) outputLog.WriteLine("创建章节:" + cindex.chapterFilePath);
-                cpCount++;
-            }
-            void volCreate(Volume volume)
-            {
-                if (print) outputLog.WriteLine("创建分卷:" + volume.name);
-                volCount++;
-            }
-
-            int imageCount = 0;
-
-            if (print) outputLog.WriteLine("准备拷贝图像数据");
-            CreateEpubImages(zip, ebk, imageCreateAction);
-
-            void imageCreateAction(TreeNode<TreeNodeData> imageNode)
-            {
-                if (print) outputLog.WriteLine($"拷贝图像:\"{imageNode.Value.dataPath}\"");
-                imageCount++;
-            }
-
-            //封面算一张图
-            if (!string.IsNullOrEmpty(ebk.Header.coverImage)) imageCount++;
-
-            if (print) outputLog.WriteLine($"转换成功，共{cpCount}章 {volCount}卷 {imageCount}图");
-
-        }
-
-        #region zip
-
-        /// <summary>
-        /// 创建一个epub章节文件
-        /// </summary>
-        /// <param name="chapter">要创建的ebk章节流</param>
-        /// <param name="ci">与之对应的章节头</param>
-        public static XmlDocument CreateEpubChapter(ChapterStream chapter, ChapterIndex ci)
-        {
-            if (chapter is null || ci.chapterFilePath is null) throw new ArgumentNullException();
-
-            var xml = CreateEpubChapterHtml(chapter.Title, out var body);
-
-            var fileSp = ci.chapterFilePath.pathRepTo().Split(pathSeparator);
-            if (fileSp.Length < 2) throw new ArgumentException(); //路径不对
-
-            // 两个表示 ../ 三个表示 ../../
-            //前切路径符数量
-            int lastSepCount = fileSp.Length - 1;
-
-            const string lastStr = "../";
-
-            string lsPath = "";
-
-            for (int i = 0; i < lastSepCount; i++)
-            {
-                lsPath = lsPath + lastStr;
-            }
-
-            while (true)
-            {
-                var line = chapter.ReadLine();
-
-                if (line is null) break;
-
-                var lv = line.Value;
-
-                if(lv.type == ChapterLineType.Text)
-                {
-                    var np = xml.CreateElement("p");
-                    np.AppendChild(xml.CreateTextNode(lv.value));
-                    body.AppendChild(np);
-                }
-                else if(lv.type == ChapterLineType.Image)
-                {
-                    var imgPath = Path.Combine(lsPath, "image", lv.value).pathRepTo();
-                    var imgNode = xml.CreateElement("img");
-                    imgNode.SetAttribute("src", imgPath);
-                    imgNode.SetAttribute("alt", "imageLine:" + imgPath);
-                    body.AppendChild(imgNode);
-                }
-
-            }
-
-            return xml;
-        }
-
-        /// <summary>
-        /// 创建一个epub章节文件
-        /// </summary>
-        /// <param name="chapter">要创建的ebk章节流</param>
-        /// <param name="ci">与之对应的章节头</param>
-        /// <returns></returns>
-        public static XmlDocument CreateEpubChapter(Chapter chapter, ChapterIndex ci)
-        {
-            if (chapter is null) throw new ArgumentNullException();
-
-            var xml = CreateEpubChapterHtml(chapter.Title, out var body);
-
-            var fileSp = ci.chapterFilePath.pathRepTo().Split(pathSeparator);
-            if (fileSp.Length < 2) throw new ArgumentException(); //路径不对
-
-            // 两个表示 ../ 三个表示 ../../
-            //前切路径符数量
-            int lastSepCount = fileSp.Length - 1;
-
-            const string lastStr = "../";
-
-            string lsPath = "";
-
-            for (int i = 0; i < lastSepCount; i++)
-            {
-                lsPath = lsPath + lastStr;
-            }
-
-            foreach (var lv in chapter.ChapterLines)
-            {
-
-                if (lv.type == ChapterLineType.Text)
-                {
-                    var np = xml.CreateElement("p");
-                    np.AppendChild(xml.CreateTextNode(lv.value));
-                    body.AppendChild(np);
-                }
-                else if (lv.type == ChapterLineType.Image)
-                {
-                    var imgPath = Path.Combine(lsPath, "image", lv.value).pathRepTo();
-                    var imgNode = xml.CreateElement("img");
-                    imgNode.SetAttribute("src", imgPath);
-                    imgNode.SetAttribute("alt", "imageLine");
-                    body.AppendChild(imgNode);
-                }
-            }
-
-            return xml;
-        }
-
-        /// <summary>
-        /// 为zip创建Epub基础结构
-        /// </summary>
-        /// <param name="zip">空zip</param>
-        public static void CreateEpubZip(ZipPackagingOperation zip)
-        {
-            //创建头
-            var bs = Encoding.ASCII.GetBytes("application/epub+zip");
-            zip.SetDataItem(new GettingMemoryStream(bs), "mimetype", ZipItemPackType.Stored);
-
-            //创建 container
-            f_createEpubZipNext(zip);
-        }
-
-        static void f_createEpubZipNext(ZipPackagingOperation zip)
-        {
-            zip.SetDataItem(new GettingMemoryStream(CreateContainerBytes()), "META-INF/container.xml", ZipItemPackType.Deflate);
-        }
-
-        /// <summary>
-        /// 创建一个epub头的zip包
-        /// </summary>
-        /// <param name="stream"></param>
-        public static void CreateEpubHeader(Stream stream)
-        {
-            var zippack = new ZipPackagingOperation();
-            var getbytes = new GettingMemoryStream(Encoding.ASCII.GetBytes("application/epub+zip"));
-            zippack.SetDataItem(getbytes, "application/epub+zip", ZipItemPackType.Stored);
-            zippack.PackTo(stream);
-        }
-
-        /// <summary>
-        /// （epub基础结构）为epub创建 META-INF/container.xml
-        /// </summary>
-        /// <param name="zip"></param>
-        public static void CreateContainer(ZipPackagingOperation zip)
-        {
-            if (zip is null) throw new ArgumentNullException();
-            zip.SetDataItem(new GettingMemoryStream(CreateContainerBytes()), "META-INF/container.xml", ZipItemPackType.Deflate);
-        }
-
-        /// <summary>
-        /// （epub基础结构）为epub包从ebk创建opf（<see cref="CreateContainer(ZipPackagingOperation)"/>之后调用）
-        /// </summary>
-        /// <param name="zip">epub包</param>
-        /// <param name="easybook">ebk</param>
-        public static void CreateEpubOPF(ZipPackagingOperation zip, EasyBook easybook)
-        {
-            if (zip is null || easybook is null) throw new ArgumentNullException();
-
-            var gett = new GettingXmlDocumentStream(CreateContent(easybook));
-            zip.SetDataItem(gett, "OEBPS/content.opf", ZipItemPackType.Deflate);
-        }
-
-
-        /// <summary>
-        /// （epub基础结构）为epub创建 META-INF/toc.ncx（<see cref="CreateEpubOPF(ZipArchive, EasyBook)"/>后调用）
-        /// </summary>
-        /// <param name="zip"></param>
-        /// <param name="ebk"></param>
-        public static void CreateTocEpub(ZipPackagingOperation zip, EasyBook ebk)
-        {
-            if (zip is null || ebk is null) throw new ArgumentNullException();
-
-            var getter = new GettingXmlDocumentStreamFromEasyBook(CreateNCX, ebk);
-            zip.SetDataItem(getter, "OEBPS/toc.ncx", ZipItemPackType.Deflate);
-        }
-
-        /// <summary>
-        /// 将html格式的doc添加一行body
-        /// </summary>
-        /// <param name="doc">html格式</param>
-        /// <param name="bodyElement">body节点</param>
-        /// <param name="text">body的一行文本</param>
-        public static void AppendTextToBody(XmlDocument doc, XmlElement bodyElement, string text)
-        {
-            var p = doc.CreateElement("p");
-            p.AppendChild(doc.CreateTextNode(text));
-            bodyElement.AppendChild(p);
-        }
-
-        /// <summary>
-        /// 创建一个拥有指定标题的空html结构
-        /// </summary>
-        /// <param name="title">标题</param>
-        /// <param name="bodyElement">body节点</param>
-        /// <returns></returns>
-        public static XmlDocument CreateEpubChapterHtml(string title, out XmlElement bodyElement)
-        {
-            if (title is null) title = string.Empty;
-
-            XmlDocument doc = new XmlDocument();
-
-            var docType = doc.CreateDocumentType("html", "-//W3C//DTD XHTML 1.1//EN", "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd", null);
-
-            doc.AppendChild(docType);
-
-            var root = doc.CreateElement("html");
-            
-            //root.SetAttribute("xmlns", "http://www.w3.org/1999/xhtml");
-
-            doc.AppendChild(root);
-
-            var head = doc.CreateElement("head");
-            var body = doc.CreateElement("body");
-
-            root.AppendChild(head);
-            root.AppendChild(body);
-
-            var titleNode = doc.CreateElement("title");
-            titleNode.AppendChild(doc.CreateTextNode(title));
-            head.AppendChild(titleNode);
-
-            var h1Title = doc.CreateElement("h1");
-            h1Title.AppendChild(doc.CreateTextNode(title));
-            body.AppendChild(h1Title);
-            bodyElement = body;
-
-            return doc;
-        }
-
-        /// <summary>
-        /// 将ebk的章节和分卷写入zip
-        /// </summary>
-        /// <param name="zip">zip文件</param>
-        /// <param name="ebk">ebk书籍</param>
-        /// <param name="createChapterAction">创建了zip一个章节后执行，null表示不执行</param>
-        /// <param name="createVolumeAction">创建了zip一个分卷后执行，null表示不执行</param>
-        public static void CreateEpubChapters(ZipPackagingOperation zip, EasyBook ebk, Action<ChapterIndex> createChapterAction, Action<Volume> createVolumeAction)
-        {
-
-            if (zip is null || ebk is null) throw new ArgumentNullException();
-            var vols = ebk.VolumeRoot;
-
-            const string rootPath = EbkToEpubRootPtah;
-
-            {
-                var ebkh = ebk.Header;
-                var xmlDoc = CreateEpubChapterHtml(ebkh.name, out var body);
-
-                if (!string.IsNullOrEmpty(ebkh.coverImage))
-                {
-                    //插入封面页
-                    //<img src="OEBPS/image/"/>
-
-                    var imgNode = xmlDoc.CreateElement("img");
-                    //封面路径获取
-                    var imgFilePath = ebkh.coverImage?.pathRepTo();
-                    // epub归档内全局路径
-                    var epubImgFullPath = Path.Combine(rootPath, imgFilePath);
-
-                    // 从OEBPS目录到封面归档目录的相对位置路径
-                    var textToImgPath = TextManipulation.Path.GetRelativeDirectoryByPath(rootPath, epubImgFullPath);
-                    imgNode.SetAttribute("src", textToImgPath);
-                    imgNode.SetAttribute("alt", "coverImage");
-                    body.InsertAfter(imgNode, body.FirstChild);
-
-                    var xmlGetter = new GettingXmlDocumentStream(xmlDoc);
-                    zip.SetDataItem(xmlGetter, Path.Combine(rootPath, "cover" + EpubChapterFileExtension));
-
-                }
-
-                if (!string.IsNullOrEmpty(ebkh.synopsis))
-                {
-                    using (var reader = new NewLineStdTextReader(new StringReader(ebkh.synopsis), true, "\n"))
-                    {
-                        {
-                            var np = xmlDoc.CreateElement("p");
-                            np.AppendChild(xmlDoc.CreateTextNode(EpubSynopsisText + ":"));
-                            body.AppendChild(np);
-                        }
-                        while (true)
-                        {
-                            var line = reader.ReadLine();
-                            if (line is null) break;
-                            var np = xmlDoc.CreateElement("p");
-                            np.AppendChild(xmlDoc.CreateTextNode(line));
-                            body.AppendChild(np);
-                        }
-                    }
-                }
-
-                if (!string.IsNullOrEmpty(ebkh.publisher))
-                {
-                        var np = xmlDoc.CreateElement("p");
-                        np.AppendChild(xmlDoc.CreateTextNode("© " + ebkh.publisher));
-                        body.AppendChild(np);
-                }
-
-                if (!string.IsNullOrEmpty(ebkh.author))
-                {
-                    var np = xmlDoc.CreateElement("p");
-                    np.AppendChild(xmlDoc.CreateTextNode("--- " + ebkh.author));
-                    body.AppendChild(np);
-                }
-
-            }
-
-            foeachDepth(vols, createChapterfunc);
-
-            void createChapterfunc(TreeNode<Volume> t_node)
-            {
-
-                var volValue = t_node.Value;
-
-                if (volValue.volumeType != VolumeType.Chapters && volValue.volumeType != VolumeType.Node)
-                {
-                    return;
-                }
-
-                //属于根节点但是有子节点
-                if (t_node.Parent is null && volValue.volumeType == VolumeType.Node) return;
-
-                string path;
-                XmlElement body;
-                int i;
-
-                //节点分卷
-                path = getRootPath(t_node);
-
-                //属于根节点
-                bool isRootPath = path == "text";
-                //if (isRootPath) return;
-
-                //路径替换 + 扩展名
-                var tpath = path.pathRepTo() + EpubChapterFileExtension;
-                tpath = Path.Combine(rootPath, tpath).pathRepTo();
-
-                //创建目录html文件
-                var volXml = CreateEpubChapterHtml(volValue.name, out body);
-
-
-                if ((volValue.customItems?.Length).GetValueOrDefault() != 0)
-                {
-                    //拥有标签
-                    for (i = 0; i < volValue.customItems.Length; i++)
-                    {
-                        AppendTextToBody(volXml, body, $"{volValue.customItems[i].Key}: {volValue.customItems[i].Value}");
-                    }
-                }
-
-                //简介
-                if (volValue.synopsis is object && volValue.synopsis.Length != 0)
-                {
-                    AppendTextToBody(volXml, body, "synopsis:");
-
-                    using (StringReader strReader = new StringReader(volValue.synopsis))
-                    {
-                        while (true)
-                        {
-                            var readL = strReader.ReadLine();
-                            if (readL is null) break;
-                            AppendTextToBody(volXml, body, readL);
-                        }
-                    }
-                }
-
-                var xmlGetter = new GettingXmlDocumentStream(volXml);
-                zip.SetDataItem(xmlGetter, tpath);
-
-                createVolumeAction?.Invoke(volValue);
-
-                if (volValue.volumeType == VolumeType.Chapters)
-                {
-                    //章节分卷
-                    if (volValue.chapters is null) throw new ArgumentNullException();
-
-                  
-                    for (i = 0; i < volValue.chapters.Count; i++)
-                    {
-                        //XmlDocument volXml;
-
-                        path = volValue.chapters[i].chapterFilePath;
-                        //tpath = path.pathRepTo();
-                        tpath = Path.Combine(rootPath, path).pathRepTo();
-                        tpath = Path.ChangeExtension(tpath, EpubChapterFileExtension);
-
-                        using (var openC = ebk.CreateChapterStream(volValue.chapters[i]))
-                        {
-                            volXml = CreateEpubChapter(openC, volValue.chapters[i]);
-                        }
-
-                        xmlGetter = new GettingXmlDocumentStream(volXml);
-                        zip.SetDataItem(xmlGetter, tpath);
-
-                        createChapterAction?.Invoke(volValue.chapters[i]);
-
-                    }
-
-                }
-
-            }
-
-        }
-
-        /// <summary>
-        /// 从ebk拷贝图像到zip
-        /// </summary>
-        /// <param name="zip"></param>
-        /// <param name="ebk"></param>
-        /// <param name="createImageAction">每次成功拷贝一个图像执行，参数表示图像所在路径</param>
-        public static void CreateEpubImages(ZipPackagingOperation zip, EasyBook ebk, Action<TreeNode<TreeNodeData>> createImageAction)
-        {
-            if (zip is null || ebk is null) throw new ArgumentNullException();
-            var vols = ebk.VolumeRoot;
-
-            const string rootPath = EbkToEpubRootPtah;
-
-            var header = ebk.Header;
-            var pack = ebk.BaseDataPack;
-
-            if (!string.IsNullOrEmpty(header.coverImage))
-            {
-                //存在封面
-                var coverImgPath = Path.Combine(rootPath, header.coverImage).pathRepTo();
-
-                zip.SetDataItem(new CompressionParserOpenStreamByPath(pack, header.coverImage), coverImgPath);
-
-            }
-
-            var rootree = ebk.TreeRoot;
-
-            var id = rootree.FindIndex(isImagePath);
-
-            bool isImagePath(TreeNode<TreeNodeData> tdata)
-            {
-                return tdata.Value.name == "image";
-            }
-            if (id < 0) return; //没有图像路径
-
-            //图像节点
-            var imageNode = rootree[id];
-
-            imageNode.ForeachBreadth(actionTreeImage, new Queue<TreeNode<TreeNodeData>>());
-
-            bool actionTreeImage(TreeNode<TreeNodeData> t_treeNode)
-            {
-                var volValue = t_treeNode.Value;
-
-                if (!volValue.isFile) return true; //不是文件
-
-                if(volValue.dataPath is null) return false;
-                //创建epub节点
-                var treeAcPath = Path.Combine(rootPath, volValue.dataPath).pathRepTo();
-
-                zip.SetDataItem(new CompressionParserOpenStreamByPath(pack, volValue.dataPath), treeAcPath);
-
-                createImageAction?.Invoke(t_treeNode);
-                return true;
-            }
-
-        }
-
-        #endregion
-
-        #region container.xml
-
-        static byte[] CreateContainerBytes()
-        {
-            var sb = new CMStringBuilder(256 + 64);
-            sb
-.Append("<?xml version=\"1.0\" encoding=\"utf-8\"?>").Append('\n')
-.Append("<container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\">").Append('\n')
-.Append("   <rootfiles>").Append('\n')
-.Append("      <rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/>").Append('\n')
-.Append("   </rootfiles>").Append('\n')
-.Append("</container>")
-;
-            var cbuf = sb.GetCharBuffer();
-            return Encoding.UTF8.GetBytes(cbuf.Array, cbuf.Offset, cbuf.Count);
-        }
-
-        #endregion
-
-        #region content.opf
-
-        /// <summary>
-        /// 通过easybook创建一个content.opf表单
-        /// </summary>
-        /// <param name="easybook"></param>
-        /// <returns></returns>
-        public static XmlDocument CreateContent(EasyBook easybook)
-        {
-            XmlDocument xml = new XmlDocument();
-
-            const string rootNameSpace = "http://www.idpf.org/2007/opf";
-
-            #region
-            var root = xml.CreateElement("package", rootNameSpace);
-
-            root.SetAttribute("unique-identifier", "chengsmall-easybook-convert-epub");
-            root.SetAttribute("version", "2.0");
-            root.SetAttribute("xmlns", rootNameSpace);
-            xml.AppendChild(root);
-            //数据头
-            var metadata = xml.CreateElement("metadata");
-            //资源清单
-            var manifest = xml.CreateElement("manifest");
-            //阅读顺序
-            var spine = xml.CreateElement("spine");
-            spine.SetAttribute("toc", "ncx");
-
-            root.AppendChild(metadata);
-            root.AppendChild(manifest);
-            root.AppendChild(spine);
-
-            #endregion
-
-            #region metadata
-
-            var eheader = easybook.Header;
-            // <dc:identifier id="bookID" opf:scheme="UUID">UUID</dc:identifier>
-            byte[] uuidBuf = new byte[16];
-            XmlElement node;
-            var rand = new XorshiftRandom(Environment.TickCount - DateTime.Now.Ticks);
-            rand.NextBytes(uuidBuf);
-            node = xml.CreateElement("dc", "identifier", rootNameSpace);
-            node.SetAttribute("id", "chengsmall-easybook-convert-epub");
-            node.SetAttribute("opf:scheme", "UUID");
-            node.AppendChild(xml.CreateTextNode("urn:uuid:" + Uuid.CreateFromBytes(uuidBuf).SetToUUIDv4().ToString(false)));
-            metadata.AppendChild(node);
-
-            // <dc:title xmlns:dc=" ">easybook介绍和标准定义</dc:title>
-            //书名
-            node = xml.CreateElement("dc", "title", " ");
-            node.AppendChild(xml.CreateTextNode(eheader.name));
-            metadata.AppendChild(node);
-
-            //语言
-            node = xml.CreateElement("dc", "language", " ");
-            node.AppendChild(xml.CreateTextNode(CultureInfo.CurrentCulture.Name));
-            metadata.AppendChild(node);
-
-            node = xml.CreateElement("dc", "creator", " ");
-            node.AppendChild(xml.CreateTextNode(eheader.author ?? string.Empty));
-            metadata.AppendChild(node);
-
-            //版权信息
-            node = xml.CreateElement("dc", "publisher", " ");
-            node.AppendChild(xml.CreateTextNode(eheader.publisher ?? string.Empty));
-            metadata.AppendChild(node);
-
-            //时间
-            node = xml.CreateElement("dc", "date", " ");
-            node.AppendChild(xml.CreateTextNode(ToTime(DateTime.Now)));
-            metadata.AppendChild(node);
-
-            //简介
-            node = xml.CreateElement("dc", "description", " ");
-            if (string.IsNullOrEmpty(eheader.synopsis))
-            {
-                node.AppendChild(xml.CreateTextNode(string.Empty));
-            }
-            else
-            {
-                if (eheader.synopsis.IndexOf('\n') < 0)
-                {
-                    node.AppendChild(xml.CreateTextNode(eheader.synopsis));
-                }
-                else
-                {
-                    using (var sread = new StringReader(eheader.synopsis))
-                    {
-                        using (var nread = new Cheng.Texts.NewLineStdTextReader(sread, false))
-                        {
-                            while (true)
-                            {
-                                var line = nread.ReadLine();
-                                if (line is null) break;
-                                var p = xml.CreateElement("p");
-                                p.AppendChild(xml.CreateTextNode(line));
-                            }
-                        }
-                        
-
-                    }
-                }
-              
-            }
-            metadata.AppendChild(node);
-
-            #endregion
-
-            #region 资源清单
-
-            //OEBPS/text/ 规定小说内容
-            //OEBPS/image/ 规定小说图像 -> 一比一还原easybook目录
-            //OEBPS/cover.* 规定小说封面
-
-            if (!string.IsNullOrEmpty(eheader.coverImage))
-            {
-                //封面
-
-                var ext = Path.GetExtension(eheader.coverImage);
-                if (ext is null) throw new ArgumentNullException();
-                string medCov;
-                switch (ext.ToLowerInvariant())
-                {
-                    case ".png":
-                        medCov = "png";
-                        break;
-                    case ".jpg":
-                    case ".jpeg":
-                        medCov = "jpeg";
-                        break;
-                    case ".bmp":
-                        medCov = "bitmap";
-                        break;
-                    default:
-                        throw new ArgumentException();
-                }
-                //封面索引使用 cover-image
-
-                //<item id="cover-image" href="cover.[后缀]" media-type="image/[类型]">
-                var imgPath = (eheader.coverImage?.pathRepTo());
-                manifest.AppendChild(CreateManifestItemNode(xml,
-                    "cover-image", imgPath,
-                    "image/" + medCov, null));
-
-                //<item id="cover.html" href="cover.html" media-type="application/xhtml+xml"/>
-                //封面显示文件也在OBS根目录
-
-                manifest.AppendChild(CreateMftHtml(xml, "cover-file", "cover" + EpubChapterFileExtension));
-
-            }
-
-            //创建ncx
-            manifest.AppendChild(CreateMftNCXNode(xml));
-
-            //顺序遍历章节内容节点和文件
-            /*
-            规则:
-            从 "OEBPS\text" 开始为根
-            一比一获取 ebk 节点
-            到达章节节点 -> *.txt <=> *.xhtml
-            */
-            //ebk章节根目录
-            var ebkVolRoot = easybook.VolumeRoot;
-
-            ebkVolForeachRef ebf = default;
-            ebf.doc = xml;
-            ebf.idList = new List<string>();
-            ebf.manifest = manifest;
-
-            //深度遍历，创建章节节点和章节文件item
-
-            foeachDepth(ebkVolRoot, ebf.ForeachEBKVolNode);
-
-            #endregion
-
-            #region 顺序文件
-
-            if(!string.IsNullOrEmpty(eheader.coverImage))
-            {
-                //封面图（如果有）
-                spine.AppendChild(CreateItemRef(xml, "cover-file"));
-            }
-
-            //顺序写下集合内的文件
-            for (int i = 0; i < ebf.idList.Count; i++)
-            {
-                spine.AppendChild(CreateItemRef(xml, ebf.idList[i]));
-            }
-
-            #endregion
-
-            return xml;
-        }
-
-        static void foeachDepth<T>(TreeNode<T> tree, Action<TreeNode<T>> action)
-        {
-
-            action.Invoke(tree);
-            int count = tree.Count;
-
-            for (int i = 0; i < count; i++)
-            {
-                var treeNode = tree[i];
-                action.Invoke(treeNode);
-                //ForeachEBKVolNode(treeNode);
-
-                if (treeNode.Count != 0)
-                {
-                    foeachDepth(treeNode, action);
-                }
-            }
-        }
-
-        private struct ebkVolForeachRef
-        {
-
-            public XmlDocument doc;
-            public XmlElement manifest;
-            public List<string> idList;
-
-
-            public void ForeachEBKVolNode(TreeNode<Volume> node)
-            {
-                var volValue = node.Value;
-                if (volValue.volumeType != VolumeType.Chapters && volValue.volumeType != VolumeType.Node)
-                {
-                    return;
-                }
-
-                if (node.Parent is null && volValue.volumeType == VolumeType.Node) return;
-
-                string path;
-                if(volValue.volumeType == VolumeType.Node)
-                {
-                    //章节节点根目录
-                    path = getRootPath(node);
-                    //if (path == "text") return;
-                    //路径替换正斜杠
-                    var tpath = pathRepTo(path);
-                    //tpath 是父级目录
-
-                    manifest.AppendChild(CreateMftHtml(doc, pathRepIndex(tpath), tpath + EpubChapterFileExtension));
-                    idList.Add(pathRepIndex(tpath));
-                }
-                else if(volValue.volumeType == VolumeType.Chapters)
-                {
-                    //章节
-                    if(volValue.chapters is null) throw new ArgumentNullException();
-
-                    //添加章节节点
-                    path = getRootPath(node);
-                    var tpath = path.pathRepTo();
-                    manifest.AppendChild(CreateMftHtml(doc, pathRepIndex(tpath), tpath + EpubChapterFileExtension));
-                    idList.Add(pathRepIndex(tpath));
-                    //顺序添加章节内容
-                    for (int i = 0; i < volValue.chapters.Count; i++)
-                    {
-                        var ci = volValue.chapters[i];
-                        if(ci.chapterFilePath is null) throw new ArgumentNullException();
-                        path = ci.chapterFilePath.pathRepTo();
-                        //创建路径文件
-                        manifest.AppendChild(CreateMftHtml(doc, pathRepIndex(path), Path.ChangeExtension(path, EpubChapterFileExtension)));
-                        idList.Add(pathRepIndex(path));
-                    }
-
-                }
-            }
-
-        }
-
-        #region 资源清单类型
-
-#if DEBUG
-        /// <summary>
-        /// 创建顺序文件
-        /// </summary>
-        /// <param name="doc"></param>
-        /// <param name="idref">资源清单引用</param>
-        /// <returns></returns>
-#endif
-        static XmlElement CreateItemRef(XmlDocument doc, string idref)
-        {
-            //<itemref idref="cover.html"/>
-            var item = doc.CreateElement("itemref");
-            item.SetAttribute("idref", idref);
-            return item;
-        }
-
-#if DEBUG
-        /// <summary>
-        /// 创建一个NCX资源清单item
-        /// </summary>
-        /// <param name="doc"></param>
-        /// <returns></returns>
-#endif
-        static XmlElement CreateMftNCXNode(XmlDocument doc)
-        {
-            //<item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
-            var item = doc.CreateElement("item", "http://www.idpf.org/2007/opf");
-            item.SetAttribute("id", "ncx");
-            item.SetAttribute("href", "toc.ncx");
-            item.SetAttribute("media-type", "application/x-dtbncx+xml");
-            return item;
-        }
-
-#if DEBUG
-        /// <summary>
-        /// 创建html资源清单
-        /// </summary>
-        /// <param name="doc"></param>
-        /// <param name="id"></param>
-        /// <param name="href"></param>
-        /// <returns></returns>
-#endif
-        static XmlElement CreateMftHtml(XmlDocument doc, string id, string href)
-        {
-            var item = doc.CreateElement("item");
-            item.SetAttribute("id", id);
-            item.SetAttribute("href", href);
-            item.SetAttribute("media-type", "application/xhtml+xml");
-            return item;
-        }
-
-#if DEBUG
-        /// <summary>
-        /// 创建一个资源清单节点
-        /// </summary>
-        /// <param name="doc">文件</param>
-        /// <param name="id">清单id</param>
-        /// <param name="href">href引用</param>
-        /// <param name="media_type">media-type；null表示无此属性</param>
-        /// <param name="properties">properties属性；null表示无此属性</param>
-        /// <returns></returns>
-#endif
-        static XmlElement CreateManifestItemNode(XmlDocument doc, string id, string href, string media_type, string properties)
-        {
-            var item = doc.CreateElement("item");
-            item.SetAttribute("id", id);
-            item.SetAttribute("href", href);
-            if (media_type is object) item.SetAttribute("media-type", media_type);
-            if (properties is object) item.SetAttribute("properties", properties);
-            return item;
-        }
-
-        #endregion
-
-        static string ToTime(DateTime time)
-        {
-            return $"{time.Year}-{time.Month}-{time.Day}";
-        }
-
-        #endregion
-
-        #region ncx
-
-        private struct NCX_Data
-        {
-
-            internal XmlDocument doc;
-            internal EasyBook ebk;
-            internal long navPointCount;
-            internal int maxDepValue;
-
-            private void f_foreachDepVol(TreeNode<Volume> node, int nowDep)
-            {
-                var nv = node.Value;
-                if(nv.volumeType != VolumeType.Node)
-                {
-                    maxDepValue = Math.Max(maxDepValue, nowDep);
-                    return;
-                }
-                var length = node.Count;
-                for (int i = 0; i < length; i++)
-                {
-                    var sn = node[i];
-                    f_foreachDepVol(sn, nowDep + 1);
-                }
-            }
-
-            private void f_getDepVolume()
-            {
-                var root = ebk.VolumeRoot;
-
-                var rv = root.Value;
-                if (rv.volumeType != VolumeType.Node)
-                {
-                    // 不存在嵌套
-                    maxDepValue = 1;
-                    return;
-                }
-
-                f_foreachDepVol(root, 1);
-            }
-
-            internal XmlElement CreateNCX_head()
-            {
-                var head = doc.CreateElement("head");
-                /*
-                <meta name="dtb:uid" content="urn:uuid:xxx-78933444"/>
-                <meta name="dtb:depth" content="最大嵌套深度"/>
-                <meta name="dtb:totalPageCount" content="0"/>
-                <meta name="dtb:maxPageNumber" content="0"/>
-                */
-                var meta = doc.CreateElement("meta");
-                meta.SetAttribute("name", "dtb:uid");
-                meta.SetAttribute("content", "urn:uuid:xxx-78933444");
-                head.AppendChild(meta);
-                maxDepValue = 1;
-                f_getDepVolume();
-
-                meta = doc.CreateElement("meta");
-                meta.SetAttribute("name", "dtb:depth");
-                meta.SetAttribute("content", maxDepValue.ToString());
-                head.AppendChild(meta);
-
-                meta = doc.CreateElement("meta");
-                meta.SetAttribute("name", "dtb:totalPageCount");
-                meta.SetAttribute("content", "0");
-                head.AppendChild(meta);
-
-                meta = doc.CreateElement("meta");
-                meta.SetAttribute("name", "dtb:maxPageNumber");
-                meta.SetAttribute("content", "0");
-                head.AppendChild(meta);
-
-                return head;
-            }
-
-            internal XmlElement CreateNCX_navMap()
-            {
-                var root = ebk.VolumeRoot;
-                var ms = doc.CreateElement("navMap");
-
-                {
-                    /*
-                    <navPoint id="cover-file" playOrder="1">
-                        <navLabel>
-                            <text>标题</text>
-                        </navLabel>
-                        <content src="cover.xhtml" />
-                    </navPoint>
-                    */
-
-                    var navPoint = doc.CreateElement("navPoint");
-                    navPoint.SetAttribute("id", "cover-file");
-                    navPoint.SetAttribute("playOrder", "1");
-
-                    var label = doc.CreateElement("navLabel");
-                    //分卷名
-                    var labT = doc.CreateElement("text");
-                    labT.AppendChild(doc.CreateTextNode(ebk.Header.name));
-                    label.AppendChild(labT);
-                    navPoint.AppendChild(label);
-
-                    var ct = doc.CreateElement("content");
-                    ct.SetAttribute("src", "cover" + EpubChapterFileExtension);
-                    navPoint.AppendChild(ct);
-
-                    ms.AppendChild(navPoint);
-
-                    navPointCount = 2;
-                }
-
-                var vol = root.Value;
-                if (vol.volumeType == VolumeType.Node)
-                {
-
-                    for (int i = 0; i < root.Count; i++)
-                    {
-                        ms.AppendChild(CreateNavpoit(root[i]));
-                    }
-
-                }
-                else if (vol.volumeType == VolumeType.Chapters)
-                {
-                    ms.AppendChild(CreateNavpoit(root));
-                }
-
-                return ms;
-            }
-
-            XmlElement CreateNavpoit(TreeNode<Volume> ebkVol)
-            {
-                var volValue = ebkVol.Value;
-
-                var navPoint = doc.CreateElement("navPoint");
-
-                int i;
-                var label = doc.CreateElement("navLabel");
-                //分卷名
-                var labT = doc.CreateElement("text");
-                labT.AppendChild(doc.CreateTextNode(volValue.name));
-                label.AppendChild(labT);
-                navPoint.AppendChild(label);
-
-                string rootPath;
-                if (volValue.volumeType == VolumeType.Node)
-                {
-                    //是分卷节点
-                    rootPath = getRootPath(ebkVol);
-                    rootPath = rootPath?.pathRepTo();
-                    if (rootPath is null) throw new ArgumentNullException();
-                    navPoint.SetAttribute("id", pathRepIndex(rootPath));
-                    navPoint.SetAttribute("playOrder", (navPointCount).ToString());
-
-                    rootPath = rootPath + EpubChapterFileExtension;
-                    if(rootPath != ("text" + EpubChapterFileExtension))
-                    {
-                        var volCont = doc.CreateElement("content");
-                        volCont.SetAttribute("src", rootPath);
-                        navPoint.AppendChild(volCont);
-                    }
-
-                    navPointCount++;
-                    //分卷节点
-                    for (i = 0; i < ebkVol.Count; i++)
-                    {
-                        //创建子节点
-                        var snav = CreateNavpoit(ebkVol[i]);
-                        navPoint.AppendChild(snav);
-                    }
-                }
-                else if (volValue.volumeType == VolumeType.Chapters)
-                {
-                    if (volValue.chapters is null) throw new ArgumentNullException();
-                    //章节分卷
-                    //写入
-                    rootPath = getRootPath(ebkVol);
-                    rootPath = rootPath.pathRepTo();
-                    if (rootPath is null) throw new ArgumentNullException();
-                    navPoint.SetAttribute("id", pathRepIndex(rootPath));
-                    navPoint.SetAttribute("playOrder", navPointCount.ToString());
-                    
-                    rootPath = rootPath + EpubChapterFileExtension;
-                    if (rootPath != ("text" + EpubChapterFileExtension))
-                    {
-                        var volCont = doc.CreateElement("content");
-                        volCont.SetAttribute("src", rootPath);
-                        navPoint.AppendChild(volCont);
-                    }
-
-                    navPointCount++;
-                    for (i = 0; i < volValue.chapters.Count; i++)
-                    {
-                        navPoint.AppendChild(createVolNav(volValue.chapters[i]));
-                    }
-                }
-
-                return navPoint;
-            }
-
-            XmlElement createVolNav(ChapterIndex ci)
-            {
-                var navPoint = doc.CreateElement("navPoint");
-                var label = doc.CreateElement("navLabel");
-                navPoint.SetAttribute("id", pathRepIndex(ci.chapterFilePath?.pathRepTo()));
-                navPoint.SetAttribute("playOrder", (navPointCount).ToString());
-                
-                
-                var lttx = doc.CreateElement("text");
-                lttx.AppendChild(doc.CreateTextNode(ci.title));
-                label.AppendChild(lttx);
-
-                var cont = doc.CreateElement("content");
-                var tpath = ci.chapterFilePath?.pathRepTo();
-                if (tpath is null) throw new ArgumentNullException();
-                tpath = Path.ChangeExtension(tpath, EpubChapterFileExtension);
-                cont.SetAttribute("src", tpath);
-                
-                navPoint.AppendChild(label);
-                navPoint.AppendChild(cont);
-
-                navPointCount++;
-
-                return navPoint;
-            }
-
-        }
-
-        /// <summary>
-        /// 从easybook创建 epub 的 ncx 文件
-        /// </summary>
-        /// <param name="easybook"></param>
-        /// <returns></returns>
-        public static XmlDocument CreateNCX(EasyBook easybook)
-        {
-            XmlDocument doc = new XmlDocument();
-            const string rootNameSpace = "http://www.daisy.org/z3986/2005/ncx/";
-            var dr = doc.CreateDocumentType("ncx", "-//NISO//DTD ncx 2005-1//EN", "http://www.daisy.org/z3986/2005/ncx-2005-1.dtd", null);
-
-            doc.AppendChild(dr);
-            var ncx = doc.CreateElement("ncx", rootNameSpace);
-            doc.AppendChild(ncx);
-
-            ncx.SetAttribute("version", "2005-1");
-            ncx.SetAttribute("xml", "lang", "en");
-
-            var header = easybook.Header;
-
-            #region ncx
-
-            NCX_Data ncxdata = default;
-            ncxdata.doc = doc;
-            ncxdata.ebk = easybook;
-            ncxdata.navPointCount = 0;
-            ncxdata.maxDepValue = 1;
-            var head = ncxdata.CreateNCX_head();
-
-            var docTitle = doc.CreateElement("docTitle");
-
-            {
-                var docTitle_text = doc.CreateElement("text");
-                docTitle_text.AppendChild(doc.CreateTextNode(header.name));
-                docTitle.AppendChild(docTitle_text);
-            }
-
-            var navMap = ncxdata.CreateNCX_navMap();
-
-            ncx.AppendChild(head);
-            ncx.AppendChild(docTitle);
-            ncx.AppendChild(navMap);
-            #endregion
-
-            return doc;
+            var builder = new EpubPackageBuilder(ebk, zip, outputLog);
+            builder.Run();
         }
 
         #endregion
@@ -1218,57 +74,772 @@ namespace Cheng.EasyBooks.ToEpubs
 
 #if DEBUG
         /// <summary>
-        /// 分卷查询根目录
+        /// 转义xml文本内容
         /// </summary>
-        /// <param name="volNode"></param>
-        /// <returns></returns>
 #endif
-        static string getRootPath(TreeNode<Volume> volNode)
+        private static string f_escapeText(string value)
         {
-            TreeNode<Volume> tn = volNode;
-            string path = "";
+            if (string.IsNullOrEmpty(value)) return string.Empty;
+            return value.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;");
+        }
 
-            while (true)
+#if DEBUG
+        /// <summary>
+        /// 转义xml属性内容
+        /// </summary>
+#endif
+        private static string f_escapeAttr(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return string.Empty;
+            return value.Replace("&", "&amp;").Replace("<", "&lt;").Replace(">", "&gt;").Replace("\"", "&quot;").Replace("'", "&apos;");
+        }
+
+#if DEBUG
+        /// <summary>
+        /// 将路径分隔符统一为 '/'
+        /// </summary>
+#endif
+        private static string f_pathRep(string path)
+        {
+            if (path is null) return null;
+            return path.Replace('\\', '/');
+        }
+
+#if DEBUG
+        /// <summary>
+        /// 将路径后缀替换为xhtml后缀
+        /// </summary>
+#endif
+        private static string f_changeXhtml(string path)
+        {
+            int lastSlash = path.LastIndexOf('/');
+            int lastDot = path.LastIndexOf('.');
+            if (lastDot > lastSlash) return path.Substring(0, lastDot) + cpXhtmlExt;
+            return path + cpXhtmlExt;
+        }
+
+#if DEBUG
+        /// <summary>
+        /// 根据扩展名获取图像媒体类型
+        /// </summary>
+#endif
+        private static string f_imageMediaType(string path)
+        {
+            string ext = Path.GetExtension(path);
+            if (ext is null) throw new ArgumentException(nameof(path));
+            switch (ext.ToLowerInvariant())
             {
-                var tp = tn.Parent;
-                if (tp is null)
-                {
-                    break;
-                }
-                //向前拼接
-                path = Path.Combine(path, tn.Value.index);
-                //父节点
-                tn = tp;
+                case ".png": return "image/png";
+                case ".jpg":
+                case ".jpeg": return "image/jpeg";
+                case ".bmp": return "image/bmp";
+                case ".gif": return "image/gif";
+                default: throw new ArgumentException(nameof(path));
             }
-            //获取文件夹根节点
-            return Path.Combine("text", path).pathRepTo();
-        }
-
-#if DEBUG
-        /// <summary>
-        /// 路径替换 - 
-        /// </summary>
-        /// <param name="path"></param>
-        /// <returns></returns>
-#endif
-        static string pathRepIndex(string path)
-        {
-            return path?.Replace('\\', '-')?.Replace('/', '-');
-        }
-
-#if DEBUG
-        /// <summary>
-        /// 路径兼容性替换
-        /// </summary>
-        /// <param name="path"></param>
-        /// <returns></returns>
-#endif
-        static string pathRepTo(this string path)
-        {
-            return path?.Replace('\\', pathSeparator);
         }
 
         #endregion
+
+        #region 构建器
+
+#if DEBUG
+        /// <summary>
+        /// epub2.0结构构建器
+        /// </summary>
+#endif
+        private sealed class EpubPackageBuilder
+        {
+
+            #region 结构
+
+#if DEBUG
+            /// <summary>
+            /// 一个阅读顺序文档
+            /// </summary>
+#endif
+            private struct EpubDoc
+            {
+                public string id;
+                public string href;
+                public string title;
+            }
+
+#if DEBUG
+            /// <summary>
+            /// 一个图像资源
+            /// </summary>
+#endif
+            private struct ImageItem
+            {
+                public string id;
+                public string href;
+                public string mediaType;
+            }
+
+            #endregion
+
+            #region 参数
+
+            private readonly EasyBook p_ebk;
+            private readonly ZipPackagingOperation p_zip;
+            private readonly TextWriter p_log;
+            private readonly bool p_print;
+
+            private string p_uuid;
+            private string p_lang;
+            private string p_bookTitle;
+
+            private bool p_hasCover;
+            private string p_coverImageHref;
+            private string p_coverImageMediaType;
+
+            private int p_docId;
+            private int p_imgId;
+            private int p_navCount;
+            private int p_maxDepth;
+
+            private int p_cpCount;
+            private int p_volCount;
+            private int p_imageCount;
+
+            private readonly List<EpubDoc> p_docs;
+            private readonly List<ImageItem> p_images;
+            private readonly StringBuilder p_navMap;
+
+            #endregion
+
+            #region 构造
+
+#if DEBUG
+            /// <summary>
+            /// 初始化构建器
+            /// </summary>
+#endif
+            internal EpubPackageBuilder(EasyBook ebk, ZipPackagingOperation zip, TextWriter outputLog)
+            {
+                p_ebk = ebk;
+                p_zip = zip;
+                p_log = outputLog;
+                p_print = outputLog != null;
+                p_docs = new List<EpubDoc>();
+                p_images = new List<ImageItem>();
+                p_navMap = new StringBuilder(512);
+            }
+
+            #endregion
+
+            #region 主流程
+
+#if DEBUG
+            /// <summary>
+            /// 执行转换
+            /// </summary>
+#endif
+            public void Run()
+            {
+                f_initBase();
+
+                if (p_print) p_log.WriteLine("正在创建epub2.0基础结构");
+                f_setBaseStructure();
+
+                if (p_print) p_log.WriteLine("准备写入书籍内容");
+                f_setCover();
+                f_writeVolume(p_ebk.VolumeRoot, true, 1);
+
+                if (p_print) p_log.WriteLine("准备拷贝图像数据");
+                f_setImages();
+
+                if (p_print) p_log.WriteLine("正在创建资源清单和目录");
+                f_setOpf();
+                f_setNcx();
+
+                if (p_print) p_log.WriteLine($"转换成功，共{p_cpCount}章 {p_volCount}卷 {p_imageCount}图");
+            }
+
+#if DEBUG
+            /// <summary>
+            /// 初始化基础参数
+            /// </summary>
+#endif
+            private void f_initBase()
+            {
+                p_bookTitle = p_ebk.Header.name ?? string.Empty;
+
+                string cultureName = CultureInfo.CurrentCulture.Name;
+                p_lang = string.IsNullOrEmpty(cultureName) ? "en" : cultureName;
+
+                byte[] buf = new byte[16];
+                var rand = new XorshiftRandom(Environment.TickCount - DateTime.Now.Ticks);
+                rand.NextBytes(buf);
+                p_uuid = "urn:uuid:" + Uuid.CreateFromBytes(buf).SetToUUIDv4().ToString(false);
+
+                p_docId = 0;
+                p_imgId = 0;
+                p_navCount = 1;
+                p_maxDepth = 0;
+                p_cpCount = 0;
+                p_volCount = 0;
+                p_imageCount = 0;
+            }
+
+            #endregion
+
+            #region 基础结构
+
+#if DEBUG
+            /// <summary>
+            /// 写入mimetype和container.xml
+            /// </summary>
+#endif
+            private void f_setBaseStructure()
+            {
+                // mimetype必须是首项且不压缩
+                p_zip.SetDataItem(new GettingMemoryStream(Encoding.ASCII.GetBytes(cpMimeType)), "mimetype", ZipItemPackType.Stored);
+
+                var sb = new StringBuilder(256);
+                sb.Append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
+                sb.Append("<container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\">\n");
+                sb.Append("  <rootfiles>\n");
+                sb.Append("    <rootfile full-path=\"").Append(cpOpfPath).Append("\" media-type=\"application/oebps-package+xml\"/>\n");
+                sb.Append("  </rootfiles>\n");
+                sb.Append("</container>\n");
+                f_setText(sb.ToString(), cpContainerPath);
+            }
+
+#if DEBUG
+            /// <summary>
+            /// 以utf-8文本写入一个zip项
+            /// </summary>
+#endif
+            private void f_setText(string text, string path)
+            {
+                p_zip.SetDataItem(new GettingMemoryStream(Encoding.UTF8.GetBytes(text)), path, ZipItemPackType.Deflate);
+            }
+
+            #endregion
+
+            #region 封面
+
+#if DEBUG
+            /// <summary>
+            /// 写入封面页和封面导航点
+            /// </summary>
+#endif
+            private void f_setCover()
+            {
+                string cover = p_ebk.Header.coverImage;
+                if (string.IsNullOrEmpty(cover))
+                {
+                    p_hasCover = false;
+                    return;
+                }
+
+                p_hasCover = true;
+                p_coverImageHref = f_pathRep(cover);
+                p_coverImageMediaType = f_imageMediaType(p_coverImageHref);
+
+                f_writeCoverPage();
+
+                p_docs.Add(new EpubDoc { id = "cover", href = "cover" + cpXhtmlExt, title = p_bookTitle });
+
+                f_appendNavOpen("cover", p_bookTitle, 1);
+                f_appendNavContent("cover" + cpXhtmlExt);
+                p_navMap.Append("</navPoint>\n");
+
+                f_copyImage(cover, p_coverImageHref);
+
+                if (p_print) p_log.WriteLine("拷贝图像:\"" + p_coverImageHref + "\"");
+                p_imageCount++;
+            }
+
+#if DEBUG
+            /// <summary>
+            /// 写入封面显示页
+            /// </summary>
+#endif
+            private void f_writeCoverPage()
+            {
+                var header = p_ebk.Header;
+                var sb = f_newXhtml(p_bookTitle);
+
+                sb.Append("<div><img src=\"").Append(f_escapeAttr(f_imageSrc("cover" + cpXhtmlExt, p_coverImageHref))).Append("\" alt=\"coverImage\"/></div>\n");
+
+                if (!string.IsNullOrEmpty(header.synopsis))
+                {
+                    sb.Append("<p>synopsis:</p>\n");
+                    f_appendLines(sb, header.synopsis);
+                }
+                if (!string.IsNullOrEmpty(header.publisher))
+                {
+                    sb.Append("<p>").Append(f_escapeText("© " + header.publisher)).Append("</p>\n");
+                }
+                if (!string.IsNullOrEmpty(header.author))
+                {
+                    sb.Append("<p>").Append(f_escapeText("--- " + header.author)).Append("</p>\n");
+                }
+
+                f_finishXhtml(sb, "OEBPS/cover" + cpXhtmlExt);
+            }
+
+            #endregion
+
+            #region 分卷与章节
+
+#if DEBUG
+            /// <summary>
+            /// 深度遍历分卷树并写入分卷页和章节页
+            /// </summary>
+#endif
+            private void f_writeVolume(TreeNode<Volume> node, bool isRoot, int depth)
+            {
+                var vol = node.Value;
+                if (vol.volumeType == VolumeType.Empty) return;
+
+                if (vol.volumeType == VolumeType.Node)
+                {
+                    if (isRoot)
+                    {
+                        int c = node.Count;
+                        for (int i = 0; i < c; i++) f_writeVolume(node[i], false, 1);
+                        return;
+                    }
+
+                    string href = f_volumePath(node) + cpXhtmlExt;
+                    string id = f_nextDocId();
+                    string title = vol.name ?? string.Empty;
+
+                    f_writeVolumePage(vol, href, title);
+                    f_addDoc(id, href, title);
+
+                    if (p_print) p_log.WriteLine("创建分卷:" + title);
+                    p_volCount++;
+
+                    f_appendNavOpen(id, title, depth);
+                    f_appendNavContent(href);
+
+                    int c2 = node.Count;
+                    for (int i = 0; i < c2; i++) f_writeVolume(node[i], false, depth + 1);
+
+                    p_navMap.Append("</navPoint>\n");
+                }
+                else if (vol.volumeType == VolumeType.Chapters)
+                {
+                    string href = f_volumePath(node) + cpXhtmlExt;
+                    string id = f_nextDocId();
+                    string title = vol.name ?? string.Empty;
+
+                    f_writeVolumePage(vol, href, title);
+                    f_addDoc(id, href, title);
+
+                    if (p_print) p_log.WriteLine("创建分卷:" + title);
+                    p_volCount++;
+
+                    f_appendNavOpen(id, title, depth);
+                    f_appendNavContent(href);
+
+                    var chapters = vol.chapters;
+                    if (chapters != null)
+                    {
+                        for (int i = 0; i < chapters.Count; i++)
+                        {
+                            var ci = chapters[i];
+                            if (ci.chapterFilePath is null) throw new ArgumentNullException();
+
+                            string chref = f_changeXhtml(f_pathRep(ci.chapterFilePath));
+                            string chid = f_nextDocId();
+
+                            f_writeChapterPage(ci, chref);
+                            f_addDoc(chid, chref, ci.title ?? string.Empty);
+
+                            if (p_print) p_log.WriteLine("创建章节:" + ci.chapterFilePath);
+                            p_cpCount++;
+
+                            f_appendNavOpen(chid, ci.title ?? string.Empty, depth + 1);
+                            f_appendNavContent(chref);
+                            p_navMap.Append("</navPoint>\n");
+                        }
+                    }
+
+                    p_navMap.Append("</navPoint>\n");
+                }
+            }
+
+#if DEBUG
+            /// <summary>
+            /// 获取分卷在epub内的目录路径
+            /// </summary>
+#endif
+            private string f_volumePath(TreeNode<Volume> node)
+            {
+                var stack = new Stack<string>();
+                var tn = node;
+                while (true)
+                {
+                    var parent = tn.Parent;
+                    if (parent is null) break;
+                    stack.Push(tn.Value.index ?? string.Empty);
+                    tn = parent;
+                }
+
+                var sb = new StringBuilder(16);
+                sb.Append("text");
+                while (stack.Count > 0)
+                {
+                    sb.Append('/');
+                    sb.Append(stack.Pop());
+                }
+                return sb.ToString();
+            }
+
+#if DEBUG
+            /// <summary>
+            /// 写入一个分卷显示页
+            /// </summary>
+#endif
+            private void f_writeVolumePage(Volume vol, string href, string title)
+            {
+                var sb = f_newXhtml(title);
+
+                var customs = vol.customItems;
+                if (customs != null)
+                {
+                    for (int i = 0; i < customs.Length; i++)
+                    {
+                        sb.Append("<p>").Append(f_escapeText(customs[i].Key)).Append(": ").Append(f_escapeText(customs[i].Value)).Append("</p>\n");
+                    }
+                }
+
+                if (!string.IsNullOrEmpty(vol.synopsis))
+                {
+                    sb.Append("<p>synopsis:</p>\n");
+                    f_appendLines(sb, vol.synopsis);
+                }
+
+                f_finishXhtml(sb, "OEBPS/" + href);
+            }
+
+#if DEBUG
+            /// <summary>
+            /// 写入一个章节显示页
+            /// </summary>
+#endif
+            private void f_writeChapterPage(ChapterIndex ci, string href)
+            {
+                string title = ci.title ?? string.Empty;
+                var sb = f_newXhtml(title);
+
+                var chapter = p_ebk.CreateChapter(ci);
+                var lines = chapter.ChapterLines;
+                for (int i = 0; i < lines.Count; i++)
+                {
+                    var lv = lines[i];
+                    if (lv.type == ChapterLineType.Text)
+                    {
+                        sb.Append("<p>").Append(f_escapeText(lv.value)).Append("</p>\n");
+                    }
+                    else if (lv.type == ChapterLineType.Image)
+                    {
+                        string imgHref = "image/" + f_pathRep(lv.value ?? string.Empty);
+                        sb.Append("<div><img src=\"").Append(f_escapeAttr(f_imageSrc(href, imgHref))).Append("\" alt=\"image\"/></div>\n");
+                    }
+                }
+
+                f_finishXhtml(sb, "OEBPS/" + href);
+            }
+
+            #endregion
+
+            #region 图像
+
+#if DEBUG
+            /// <summary>
+            /// 拷贝图像数据并登记资源清单
+            /// </summary>
+#endif
+            private void f_setImages()
+            {
+                var tree = new List<string>();
+                var imageRoot = p_ebk.ImageRoot;
+                if (imageRoot != null)
+                {
+                    f_collectImageFiles(imageRoot, tree);
+                }
+
+                for (int i = 0; i < tree.Count; i++)
+                {
+                    string src = tree[i];
+                    string href = f_pathRep(src);
+                    if (href == p_coverImageHref) continue;
+
+                    p_images.Add(new ImageItem { id = f_nextImgId(), href = href, mediaType = f_imageMediaType(href) });
+
+                    f_copyImage(src, href);
+
+                    if (p_print) p_log.WriteLine("拷贝图像:\"" + href + "\"");
+                    p_imageCount++;
+                }
+            }
+
+#if DEBUG
+            /// <summary>
+            /// 递归收集图像文件节点
+            /// </summary>
+#endif
+            private void f_collectImageFiles(TreeNode<TreeNodeData> node, List<string> list)
+            {
+                int c = node.Count;
+                for (int i = 0; i < c; i++)
+                {
+                    var child = node[i];
+                    var value = child.Value;
+                    if (value.isFile && value.dataPath != null)
+                    {
+                        list.Add(value.dataPath);
+                    }
+                    if (child.Count != 0)
+                    {
+                        f_collectImageFiles(child, list);
+                    }
+                }
+            }
+
+#if DEBUG
+            /// <summary>
+            /// 拷贝单个图像到zip
+            /// </summary>
+#endif
+            private void f_copyImage(string src, string href)
+            {
+                p_zip.SetDataItem(new CompressionParserOpenStreamByPath(p_ebk.BaseDataPack, src), "OEBPS/" + href, ZipItemPackType.Deflate);
+            }
+
+            #endregion
+
+            #region opf与ncx
+
+#if DEBUG
+            /// <summary>
+            /// 创建content.opf
+            /// </summary>
+#endif
+            private void f_setOpf()
+            {
+                var sb = new StringBuilder(1024);
+                sb.Append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
+                sb.Append("<package xmlns=\"").Append(cpOpfNamespace).Append("\" version=\"2.0\" unique-identifier=\"bookid\">\n");
+
+                sb.Append("<metadata xmlns:dc=\"").Append(cpDcNamespace).Append("\" xmlns:opf=\"").Append(cpOpfNamespace).Append("\">\n");
+                var header = p_ebk.Header;
+                sb.Append("<dc:title>").Append(f_escapeText(p_bookTitle)).Append("</dc:title>\n");
+                if (!string.IsNullOrEmpty(header.author))
+                {
+                    sb.Append("<dc:creator>").Append(f_escapeText(header.author)).Append("</dc:creator>\n");
+                }
+                if (!string.IsNullOrEmpty(header.synopsis))
+                {
+                    sb.Append("<dc:description>").Append(f_escapeText(header.synopsis)).Append("</dc:description>\n");
+                }
+                if (!string.IsNullOrEmpty(header.publisher))
+                {
+                    sb.Append("<dc:publisher>").Append(f_escapeText(header.publisher)).Append("</dc:publisher>\n");
+                }
+                sb.Append("<dc:date>").Append(DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)).Append("</dc:date>\n");
+                sb.Append("<dc:identifier id=\"bookid\" opf:scheme=\"UUID\">").Append(p_uuid).Append("</dc:identifier>\n");
+                sb.Append("<dc:language>").Append(f_escapeText(p_lang)).Append("</dc:language>\n");
+                sb.Append("</metadata>\n");
+
+                sb.Append("<manifest>\n");
+                sb.Append("<item id=\"ncx\" href=\"toc.ncx\" media-type=\"application/x-dtbncx+xml\"/>\n");
+                if (p_hasCover)
+                {
+                    sb.Append("<item id=\"cover-image\" href=\"").Append(f_escapeAttr(p_coverImageHref)).Append("\" media-type=\"").Append(p_coverImageMediaType).Append("\"/>\n");
+                }
+                for (int i = 0; i < p_docs.Count; i++)
+                {
+                    sb.Append("<item id=\"").Append(f_escapeAttr(p_docs[i].id)).Append("\" href=\"").Append(f_escapeAttr(p_docs[i].href)).Append("\" media-type=\"application/xhtml+xml\"/>\n");
+                }
+                for (int i = 0; i < p_images.Count; i++)
+                {
+                    var img = p_images[i];
+                    sb.Append("<item id=\"").Append(f_escapeAttr(img.id)).Append("\" href=\"").Append(f_escapeAttr(img.href)).Append("\" media-type=\"").Append(img.mediaType).Append("\"/>\n");
+                }
+                sb.Append("</manifest>\n");
+
+                sb.Append("<spine toc=\"ncx\">\n");
+                for (int i = 0; i < p_docs.Count; i++)
+                {
+                    sb.Append("<itemref idref=\"").Append(f_escapeAttr(p_docs[i].id)).Append("\"/>\n");
+                }
+                sb.Append("</spine>\n");
+
+                if (p_hasCover)
+                {
+                    sb.Append("<guide>\n");
+                    sb.Append("<reference type=\"cover\" title=\"Cover\" href=\"cover").Append(cpXhtmlExt).Append("\"/>\n");
+                    sb.Append("</guide>\n");
+                }
+
+                sb.Append("</package>\n");
+
+                f_setText(sb.ToString(), cpOpfPath);
+            }
+
+#if DEBUG
+            /// <summary>
+            /// 创建toc.ncx
+            /// </summary>
+#endif
+            private void f_setNcx()
+            {
+                var sb = new StringBuilder(1024);
+                sb.Append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
+                sb.Append("<!DOCTYPE ncx PUBLIC \"-//NISO//DTD ncx 2005-1//EN\" \"http://www.daisy.org/z3986/2005/ncx-2005-1.dtd\">\n");
+                sb.Append("<ncx xmlns=\"").Append(cpNcxNamespace).Append("\" version=\"2005-1\" xml:lang=\"").Append(f_escapeAttr(p_lang)).Append("\">\n");
+
+                sb.Append("<head>\n");
+                sb.Append("<meta name=\"dtb:uid\" content=\"").Append(f_escapeAttr(p_uuid)).Append("\"/>\n");
+                sb.Append("<meta name=\"dtb:depth\" content=\"").Append(p_maxDepth).Append("\"/>\n");
+                sb.Append("<meta name=\"dtb:totalPageCount\" content=\"0\"/>\n");
+                sb.Append("<meta name=\"dtb:maxPageNumber\" content=\"0\"/>\n");
+                sb.Append("</head>\n");
+
+                sb.Append("<docTitle><text>").Append(f_escapeText(p_bookTitle)).Append("</text></docTitle>\n");
+
+                sb.Append("<navMap>\n");
+                sb.Append(p_navMap.ToString());
+                sb.Append("</navMap>\n");
+
+                sb.Append("</ncx>\n");
+
+                f_setText(sb.ToString(), cpNcxPath);
+            }
+
+            #endregion
+
+            #region xhtml与导航封装
+
+#if DEBUG
+            /// <summary>
+            /// 创建一个空的xhtml1.1结构
+            /// </summary>
+#endif
+            private StringBuilder f_newXhtml(string title)
+            {
+                var sb = new StringBuilder(512);
+                sb.Append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
+                sb.Append("<!DOCTYPE html PUBLIC \"-//W3C//DTD XHTML 1.1//EN\" \"http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd\">\n");
+                sb.Append("<html xmlns=\"").Append(cpXhtmlNamespace).Append("\" xml:lang=\"").Append(f_escapeAttr(p_lang)).Append("\">\n");
+                sb.Append("<head>\n<title>").Append(f_escapeText(title)).Append("</title>\n</head>\n");
+                sb.Append("<body>\n");
+                sb.Append("<h1>").Append(f_escapeText(title)).Append("</h1>\n");
+                return sb;
+            }
+
+#if DEBUG
+            /// <summary>
+            /// 结束一个xhtml结构并写入zip
+            /// </summary>
+#endif
+            private void f_finishXhtml(StringBuilder sb, string zipPath)
+            {
+                sb.Append("</body>\n</html>\n");
+                f_setText(sb.ToString(), zipPath);
+            }
+
+#if DEBUG
+            /// <summary>
+            /// 逐行写入文本段落
+            /// </summary>
+#endif
+            private void f_appendLines(StringBuilder sb, string text)
+            {
+                using (var reader = new StringReader(text))
+                {
+                    while (true)
+                    {
+                        var line = reader.ReadLine();
+                        if (line is null) break;
+                        sb.Append("<p>").Append(f_escapeText(line)).Append("</p>\n");
+                    }
+                }
+            }
+
+#if DEBUG
+            /// <summary>
+            /// 计算文档到图像资源的相对路径
+            /// </summary>
+#endif
+            private string f_imageSrc(string docHref, string imageHref)
+            {
+                int slashCount = 0;
+                int len = docHref.Length;
+                for (int i = 0; i < len; i++)
+                {
+                    if (docHref[i] == '/') slashCount++;
+                }
+
+                var sb = new StringBuilder(slashCount * 3 + imageHref.Length);
+                for (int i = 0; i < slashCount; i++) sb.Append("../");
+                sb.Append(imageHref);
+                return sb.ToString();
+            }
+
+#if DEBUG
+            /// <summary>
+            /// 生成下一个文档id
+            /// </summary>
+#endif
+            private string f_nextDocId()
+            {
+                return "doc-" + p_docId++;
+            }
+
+#if DEBUG
+            /// <summary>
+            /// 生成下一个图像id
+            /// </summary>
+#endif
+            private string f_nextImgId()
+            {
+                return "img-" + p_imgId++;
+            }
+
+#if DEBUG
+            /// <summary>
+            /// 添加一个阅读顺序文档
+            /// </summary>
+#endif
+            private void f_addDoc(string id, string href, string title)
+            {
+                p_docs.Add(new EpubDoc { id = id, href = href, title = title });
+            }
+
+#if DEBUG
+            /// <summary>
+            /// 开始一个导航点
+            /// </summary>
+#endif
+            private void f_appendNavOpen(string id, string title, int depth)
+            {
+                p_navMap.Append("<navPoint id=\"").Append(f_escapeAttr(id)).Append("\" playOrder=\"").Append(p_navCount).Append("\">\n");
+                p_navCount++;
+                if (depth > p_maxDepth) p_maxDepth = depth;
+                p_navMap.Append("<navLabel><text>").Append(f_escapeText(title)).Append("</text></navLabel>\n");
+            }
+
+#if DEBUG
+            /// <summary>
+            /// 添加导航点内容引用
+            /// </summary>
+#endif
+            private void f_appendNavContent(string href)
+            {
+                p_navMap.Append("<content src=\"").Append(f_escapeAttr(href)).Append("\"/>\n");
+            }
+
+            #endregion
+
+        }
 
         #endregion
 
