@@ -602,18 +602,20 @@ namespace Cheng.EasyBooks.WinForms
 
         }
 
-        private class RTFTextWriter : Cheng.Texts.SafeReleaseTextWriter
+        private sealed class RTFTextWriter : Cheng.Texts.SafeReleaseTextWriter
         {
             public RTFTextWriter(MainForm mainForm)
             {
                 this.mainForm = mainForm;
+                p_lock = new object();
             }
             private MainForm mainForm;
+            private object p_lock;
             public override Encoding Encoding => Encoding.UTF8;
 
             public override void Write(string value)
             {
-                mainForm.Col_Rtf_BookText.AppendText(value);
+                lock (p_lock) mainForm.Col_Rtf_BookText.AppendText(value);
             }
 
             public override void Write(char[] buffer, int index, int count)
@@ -628,12 +630,12 @@ namespace Cheng.EasyBooks.WinForms
 
             public override void WriteLine()
             {
-                mainForm.Col_Rtf_BookText.AppendText(Environment.NewLine);
+                lock (p_lock) mainForm.Col_Rtf_BookText.AppendText(Environment.NewLine);
             }
 
             public override void WriteLine(string value)
             {
-                mainForm.Col_Rtf_BookText.appendTextLine(value);
+                lock (p_lock) mainForm.Col_Rtf_BookText.appendTextLine(value);
             }
 
             public override void WriteLine(char[] buffer, int index, int count)
@@ -643,7 +645,7 @@ namespace Cheng.EasyBooks.WinForms
 
         }
 
-        private class SaveToEPUBStructure
+        private sealed class SaveToEPUBStructure
         {
             public MainForm mainForm;
             public string path;
